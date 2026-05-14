@@ -455,21 +455,24 @@ def _(mo):
 
 
 @app.cell
-def _():
+def _(mo):
+    class _Stub:
+        def __init__(self, v):
+            self.value = v
     try:
-        import marimo as mo
-        w_alerts  = mo.ui.slider(0.0, 2.0, value=1.0, step=0.1, label="Weight: live alerts")
-        w_chronic = mo.ui.slider(0.0, 2.0, value=0.5, step=0.1, label="Weight: chronic pain")
-        _controls = mo.hstack([w_alerts, w_chronic])
+        in_nb = getattr(mo, "running_in_notebook", lambda: False)()
     except Exception:
-        class _Stub:
-            def __init__(self, v):
-                self.value = v
+        in_nb = False
+    if in_nb:
+        w_alerts = mo.ui.slider(0.0, 2.0, value=1.0, step=0.1, label="Weight: live alerts")
+        w_chronic = mo.ui.slider(0.0, 2.0, value=0.5, step=0.1, label="Weight: chronic pain")
+        _wt_ui = mo.hstack([w_alerts, w_chronic])
+    else:
         w_alerts = _Stub(1.0)
         w_chronic = _Stub(0.5)
-        _controls = "Sliders only render in marimo; using defaults (alerts=1.0, chronic=0.5)."
-    _controls
-    return mo, w_alerts, w_chronic
+        _wt_ui = mo.md("Sliders only render in marimo; using defaults (**alerts=1.0**, **chronic=0.5**).")
+    _wt_ui
+    return w_alerts, w_chronic
 
 
 @app.cell
@@ -508,7 +511,7 @@ def _(mo):
     4. **Live alerts** — `alert_severity_sum` (snapshot disruption messaging).
     5. **Chronic pain** — `1 - route_adherence` from the MassDOT Blue Book layer.
 
-    The choropleth below is interactive **in marimo** (and in JupyterLab with the Vega renderer): **hover any neighborhood** to see all five factor values plus the composite score. GitHub renders the static matplotlib map above it.
+    The choropleth below is interactive **in marimo** (and in JupyterLab with the Vega renderer): **hover any neighborhood** to see all five factor values plus the composite score. **Harbor Islands** is omitted from the Altair map only — its offshore geometry stretches the auto-fit so the mainland disappears into a sliver; the static matplotlib map above still includes every neighborhood.
     """)
     return
 
@@ -516,31 +519,33 @@ def _(mo):
 @app.cell
 def _(mo):
     try:
-        in_marimo = bool(getattr(mo, 'running_in_notebook', lambda: False)())
+        in_marimo = bool(getattr(mo, "running_in_notebook", lambda: False)())
     except Exception:
-        mo_1 = None
         in_marimo = False
+
+    class _Stub:
+
+        def __init__(self, v):
+            self.value = v
+
     if in_marimo:
-        w_access = mo_1.ui.slider(-2.0, 2.0, value=1.0, step=0.1, label='Access (stops/km^2)')
-        w_rail = mo_1.ui.slider(-2.0, 2.0, value=0.5, step=0.1, label='Heavy rail')
-        w_breadth = mo_1.ui.slider(-2.0, 2.0, value=0.5, step=0.1, label='Route breadth')
-        w_live = mo_1.ui.slider(-2.0, 2.0, value=-1.0, step=0.1, label='Live alerts (negative penalizes)')
-        w_chronic_1 = mo_1.ui.slider(-2.0, 2.0, value=-0.5, step=0.1, label='Chronic pain (negative penalizes)')
-        _five_controls = mo_1.vstack([w_access, w_rail, w_breadth, w_live, w_chronic_1])
+        w_access = mo.ui.slider(-2.0, 2.0, value=1.0, step=0.1, label="Access (stops/km^2)")
+        w_rail = mo.ui.slider(-2.0, 2.0, value=0.5, step=0.1, label="Heavy rail")
+        w_breadth = mo.ui.slider(-2.0, 2.0, value=0.5, step=0.1, label="Route breadth")
+        w_live = mo.ui.slider(-2.0, 2.0, value=-1.0, step=0.1, label="Live alerts (negative penalizes)")
+        w_chronic_1 = mo.ui.slider(-2.0, 2.0, value=-0.5, step=0.1, label="Chronic pain (negative penalizes)")
+        _five_ui = mo.vstack([w_access, w_rail, w_breadth, w_live, w_chronic_1])
     else:
-
-        class _Stub:
-
-            def __init__(self, v):
-                self.value = v
         w_access = _Stub(1.0)
         w_rail = _Stub(0.5)
         w_breadth = _Stub(0.5)
         w_live = _Stub(-1.0)
         w_chronic_1 = _Stub(-0.5)
-        _five_controls = 'Sliders only render inside marimo; using defaults (1.0, 0.5, 0.5, -1.0, -0.5).'
-    _five_controls
-    return in_marimo, mo_1, w_access, w_breadth, w_chronic_1, w_live, w_rail
+        _five_ui = mo.md(
+            "Sliders only render inside marimo; using defaults (**1.0**, **0.5**, **0.5**, **-1.0**, **-0.5**)."
+        )
+    _five_ui
+    return in_marimo, w_access, w_breadth, w_chronic_1, w_live, w_rail
 
 
 @app.cell
@@ -564,7 +569,7 @@ def _(base, joined, np, w_access, w_breadth, w_chronic_1, w_live, w_rail):
 
 
 @app.cell
-def _(in_marimo, mo_1, nb, plt, score_df):
+def _(in_marimo, mo, nb, plt, score_df):
     map5 = nb.merge(score_df[['neighborhood', 'score_5f', 'rapid_stops_per_km2', 'rail_stops_per_km2', 'route_breadth', 'alert_severity_sum', 'chronic_pain']], on='neighborhood', how='left')
     fig5, ax5 = plt.subplots(1, 1, figsize=(8, 8))
     map5.plot(column='score_5f', legend=True, ax=ax5, cmap='RdYlGn', edgecolor='#2c3e50', linewidth=0.3, missing_kwds={'color': '#ecf0f1'})
@@ -575,19 +580,28 @@ def _(in_marimo, mo_1, nb, plt, score_df):
     hover_chart = None
     try:
         import altair as alt
-        hover_chart = alt.Chart(map5).mark_geoshape(stroke='#2c3e50', strokeWidth=0.3).encode(color=alt.Color('score_5f:Q', scale=alt.Scale(scheme='redyellowgreen', domainMid=0), title='score'), tooltip=[alt.Tooltip('neighborhood:N', title='Neighborhood'), alt.Tooltip('score_5f:Q', format='.2f', title='Composite score'), alt.Tooltip('rapid_stops_per_km2:Q', format='.2f', title='Stops / km^2'), alt.Tooltip('rail_stops_per_km2:Q', format='.2f', title='Heavy rail / km^2'), alt.Tooltip('route_breadth:Q', title='Distinct routes'), alt.Tooltip('alert_severity_sum:Q', title='Alert severity sum'), alt.Tooltip('chronic_pain:Q', format='.2%', title='Chronic pain')]).properties(width=600, height=600, title='Hover for factor breakdown')
+        _map_hover = map5[map5['neighborhood'] != 'Harbor Islands'].copy()
+        hover_chart = alt.Chart(_map_hover).mark_geoshape(stroke='#2c3e50', strokeWidth=0.3).encode(color=alt.Color('score_5f:Q', scale=alt.Scale(scheme='redyellowgreen', domainMid=0), title='score'), tooltip=[alt.Tooltip('neighborhood:N', title='Neighborhood'), alt.Tooltip('score_5f:Q', format='.2f', title='Composite score'), alt.Tooltip('rapid_stops_per_km2:Q', format='.2f', title='Stops / km^2'), alt.Tooltip('rail_stops_per_km2:Q', format='.2f', title='Heavy rail / km^2'), alt.Tooltip('route_breadth:Q', title='Distinct routes'), alt.Tooltip('alert_severity_sum:Q', title='Alert severity sum'), alt.Tooltip('chronic_pain:Q', format='.2%', title='Chronic pain')]).properties(width=600, height=600, title='Hover for factor breakdown (mainland + harbor edge; Harbor Islands hidden from Altair extent)').project(type='mercator', center=[-71.06, 42.33], scale=90000)
     except Exception as exc:
         print(f'(Altair hover map unavailable: {exc!r})')
+    hover_viz = None
     if in_marimo and hover_chart is not None:
-        mo_1.ui.altair_chart(hover_chart)
+        hover_viz = mo.ui.altair_chart(hover_chart)
     elif hover_chart is not None:
-        hover_chart
+        hover_viz = hover_chart
+    else:
+        hover_viz = mo.md("(No interactive choropleth; Altair unavailable.)")
+    hover_viz
     return
 
 
 @app.cell(hide_code=True)
-def _(mo_1):
-    mo_1.md('\n---\n\n**Takeaway:** this notebook combines **rapid-transit proximity**, **live MBTA alert exposure**, and **MassDOT Blue Book route-level ratios** (chronic “pain”) into one rerunnable sketch. Treat the map as a conversation starter: validate with rider experience, census commute data, and any newer official dashboards you prefer.\n')
+def _(mo):
+    mo.md("""
+    ---
+
+    **Takeaway:** this notebook combines **rapid-transit proximity**, **live MBTA alert exposure**, and **MassDOT Blue Book route-level ratios** (chronic "pain") into one rerunnable sketch. Treat the map as a conversation starter: validate with rider experience, census commute data, and any newer official dashboards you prefer.
+    """)
     return
 
 
