@@ -27,7 +27,7 @@ def _(mo):
     ## Ethics + limitations
 
     - “Privilege” here is **structural service advantage** in the MBTA + BPDA map sense, **not** individual wealth or worth.
-    - The MBTA JSON API is **rate-limited** (~20 requests/minute without an API key). This notebook spaces calls and only pulls **rapid transit** plus **alerts** to stay polite.
+    - The MBTA JSON API is **rate-limited** (~20 requests/minute without a key; much higher with a free developer key). Set **`MBTA_API_KEY`** in your environment if you hit **429**; this notebook sends it as `x-api-key` and spaces calls.
     - **Alerts ≠ average lateness.** They skew toward unusual events; some chronic delays never become alerts. A small **schedule vs prediction** demo at Harvard Sq illustrates one “minutes late” snapshot, not system-wide OTP.
     - Results are **time-stamped**: re-run the notebook on a different day and rankings will move.
 
@@ -38,6 +38,7 @@ def _(mo):
 
 @app.cell
 def _():
+    import os
     import io
     import json
     import time
@@ -52,16 +53,35 @@ def _():
     import pandas as pd
     import requests
     UA = {'User-Agent': 'cursor-boston-pydata-2026-notebook/1.0 (+https://cursorboston.com)'}
-    REQUEST_PAUSE_S = 3.2
-    # --- politeness + reproducibility ---
+    MBTA_API_KEY = os.environ.get('MBTA_API_KEY', '').strip()
+    # Without a key MBTA allows ~20 req/min; with a key ~1000/min (see Register on api-v3.mbta.com).
+    REQUEST_PAUSE_S = 0.35 if MBTA_API_KEY else 3.2
 
-    def mbta_request(path: str, params: dict | None=None) -> dict:  # stay under ~20 MBTA requests/minute without an API key
+    def _mbta_headers():
+        h = dict(UA)
+        if MBTA_API_KEY:
+            h['x-api-key'] = MBTA_API_KEY
+        return h
+
+    def mbta_request(path: str, params: dict | None=None) -> dict:
         q = urllib.parse.urlencode(params or {}, doseq=True)
         url = f'https://api-v3.mbta.com/{path}?{q}' if q else f'https://api-v3.mbta.com/{path}'
-        req = urllib.request.Request(url, headers=UA)
-        time.sleep(REQUEST_PAUSE_S)
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.load(resp)
+        last_err = None
+        for attempt in range(6):
+            req = urllib.request.Request(url, headers=_mbta_headers())
+            time.sleep(REQUEST_PAUSE_S)
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    return json.load(resp)
+            except urllib.error.HTTPError as e:
+                last_err = e
+                if e.code == 429:
+                    wait = 15 * (attempt + 1)
+                    print(f'MBTA 429 rate limited — sleeping {wait}s (set MBTA_API_KEY or wait).')
+                    time.sleep(wait)
+                    continue
+                raise
+        raise last_err
 
     def fetch_all_mbta(path: str, base_params: dict) -> list[dict]:
         out: list[dict] = []
@@ -177,15 +197,17 @@ def _(mo):
 @app.cell
 def _(defaultdict, gpd, nb, stops_gdf):
     joined = gpd.sjoin(stops_gdf, nb[['neighborhood', 'geometry', 'area_km2']], predicate='within', how='inner')
-    access = joined.groupby('neighborhood').agg(rapid_stops=('stop_id', 'nunique'), area_km2=('area_km2', 'first')).reset_index()
-    access['rapid_stops_per_km2'] = access['rapid_stops'] / access['area_km2']
+    _access = joined.groupby('neighborhood').agg(rapid_stops=('stop_id', 'nunique'), area_km2=('area_km2', 'first')).reset_index()
+    _access['rapid_stops_per_km2'] = _access['rapid_stops'] / _access['area_km2']
     stop_to_neighborhood = joined.set_index('stop_id')['neighborhood'].to_dict()
     route_to_neighborhoods: dict[str, set[str]] = defaultdict(set)
     for _, _row in joined.iterrows():
         for rid in _row['routes']:
             route_to_neighborhoods[str(rid)].add(_row['neighborhood'])
-    access.sort_values('rapid_stops_per_km2', ascending=False).head(8)
-    return access, joined, route_to_neighborhoods, stop_to_neighborhood
+    _access.sort_values('rapid_stops_per_km2', ascending=False).head(8)
+    # Export joined + lookups only; access aggregates are re-derived downstream from `joined`
+    # so we never rely on a multi-value `return access, …` def wiring (fragile in marimo).
+    return (joined, route_to_neighborhoods, stop_to_neighborhood)
 
 
 @app.cell(hide_code=True)
@@ -348,7 +370,10 @@ def _(mo):
 
 
 @app.cell
-def _(access, chronic, exposure_df, joined, nb, np):
+def _(chronic, exposure_df, joined, nb, np):
+    access = joined.groupby('neighborhood').agg(rapid_stops=('stop_id', 'nunique'), area_km2=('area_km2', 'first')).reset_index()
+    access['rapid_stops_per_km2'] = access['rapid_stops'] / access['area_km2']
+
     base = nb[["neighborhood", "area_km2"]].merge(
         access[["neighborhood", "rapid_stops", "rapid_stops_per_km2"]],
         on="neighborhood",
@@ -581,7 +606,7 @@ def _(in_marimo, mo, nb, plt, score_df):
     try:
         import altair as alt
         _map_hover = map5[map5['neighborhood'] != 'Harbor Islands'].copy()
-        hover_chart = alt.Chart(_map_hover).mark_geoshape(stroke='#2c3e50', strokeWidth=0.3).encode(color=alt.Color('score_5f:Q', scale=alt.Scale(scheme='redyellowgreen', domainMid=0), title='score'), tooltip=[alt.Tooltip('neighborhood:N', title='Neighborhood'), alt.Tooltip('score_5f:Q', format='.2f', title='Composite score'), alt.Tooltip('rapid_stops_per_km2:Q', format='.2f', title='Stops / km^2'), alt.Tooltip('rail_stops_per_km2:Q', format='.2f', title='Heavy rail / km^2'), alt.Tooltip('route_breadth:Q', title='Distinct routes'), alt.Tooltip('alert_severity_sum:Q', title='Alert severity sum'), alt.Tooltip('chronic_pain:Q', format='.2%', title='Chronic pain')]).properties(width=600, height=600, title='Hover for factor breakdown (mainland + harbor edge; Harbor Islands hidden from Altair extent)').project(type='mercator', center=[-71.06, 42.33], scale=90000)
+        hover_chart = alt.Chart(_map_hover).mark_geoshape(stroke='#2c3e50', strokeWidth=0.3).encode(color=alt.Color('score_5f:Q', scale=alt.Scale(scheme='redyellowgreen', domainMid=0), title='score'), tooltip=[alt.Tooltip('neighborhood:N', title='Neighborhood'), alt.Tooltip('score_5f:Q', format='.2f', title='Composite score'), alt.Tooltip('rapid_stops_per_km2:Q', format='.2f', title='Stops / km^2'), alt.Tooltip('rail_stops_per_km2:Q', format='.2f', title='Heavy rail / km^2'), alt.Tooltip('route_breadth:Q', title='Distinct routes'), alt.Tooltip('alert_severity_sum:Q', title='Alert severity sum'), alt.Tooltip('chronic_pain:Q', format='.2%', title='Chronic pain')]).properties(width=650, height=650, title='Hover any neighborhood for factor breakdown').project(type='identity', reflectY=True)
     except Exception as exc:
         print(f'(Altair hover map unavailable: {exc!r})')
     hover_viz = None
